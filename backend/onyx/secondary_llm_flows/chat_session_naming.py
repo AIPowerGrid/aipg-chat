@@ -13,6 +13,14 @@ from onyx.utils.logger import setup_logger
 
 logger = setup_logger()
 
+MAX_CHAT_NAME_LENGTH = 80
+
+
+def chat_session_name_fallback(first_user_message: str) -> str:
+    """Keep the sidebar useful when the optional naming model is unavailable."""
+    words = first_user_message.split(maxsplit=8)[:8]
+    return " ".join(words)[:MAX_CHAT_NAME_LENGTH].rstrip() or "Conversation"
+
 
 def generate_chat_session_name(
     chat_history: list[ChatMessageSimple],
@@ -42,8 +50,16 @@ def generate_chat_session_name(
         flow=LLMFlow.CHAT_SESSION_NAMING,
         input_messages=llm_facing_history,
     ) as span_generation:
-        response = llm.invoke(llm_facing_history, reasoning_effort=ReasoningEffort.OFF)
+        response = llm.invoke(
+            llm_facing_history,
+            max_tokens=64,
+            timeout_override=15,
+            reasoning_effort=ReasoningEffort.OFF,
+        )
         record_llm_response(span_generation, response)
         new_name_raw = llm_response_to_string(response)
 
-    return new_name_raw.strip().strip('"')
+    new_name = " ".join(new_name_raw.strip().strip('"').split())
+    if new_name.casefold() == "new chat":
+        return ""
+    return new_name[:MAX_CHAT_NAME_LENGTH].rstrip()

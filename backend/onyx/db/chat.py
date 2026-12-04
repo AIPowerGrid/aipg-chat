@@ -54,8 +54,11 @@ def get_chat_session_by_id(
     include_deleted: bool = False,
     is_shared: bool = False,
     eager_load_persona: bool = False,
+    for_update: bool = False,
 ) -> ChatSession:
     stmt = select(ChatSession).where(ChatSession.id == chat_session_id)
+    if for_update:
+        stmt = stmt.with_for_update()
 
     if eager_load_persona:
         stmt = stmt.options(

@@ -55,6 +55,9 @@ jobs:
             onyx/llm/aipg/image_recovery.py
             onyx/db/grid_image_requests.py
             onyx/db/models.py
+            onyx/db/chat.py
+            onyx/server/query_and_chat/chat_backend.py
+            onyx/secondary_llm_flows/chat_session_naming.py
             onyx/server/manage/llm/grid_status.py
             onyx/image_gen/providers/openai_img_gen.py
             onyx/chat/process_message.py

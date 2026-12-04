@@ -35,6 +35,15 @@ Craft/build execution control plane.
   delegated identity. Authenticated clients may read the normalized canonical
   account ID and credit summary through `GET /api/grid/account`; Chat obtains
   both from Core and never derives an account ID locally.
+- Automatic chat naming verifies session ownership before history access and
+  passes the signed-in user to the LLM factory, never the shared system identity.
+  The optional naming request has a 64-token output cap and 15-second request
+  timeout. Provider/credit/identity failures or blank model output fall back to
+  a bounded title from the first user message without another inference call.
+  Empty chats stay unnamed and existing titles do not trigger auto-naming.
+  Recheck the title under a short write-phase row lock before saving so a
+  manual rename during inference wins. No bulk history rewrite is part of
+  this flow.
 - Grid image tools bind the authenticated Chat subject at construction and
   refresh the delegated token immediately before each image request, including
   batch items. The image endpoint and key must match Chat's configured Grid

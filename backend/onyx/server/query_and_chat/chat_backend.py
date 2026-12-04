@@ -11,6 +11,7 @@ from fastapi import Query
 from fastapi import Request
 from fastapi import Response
 from fastapi.responses import StreamingResponse
+from openai import OpenAIError
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -67,10 +68,12 @@ from onyx.db.user_file import get_file_id_by_user_file_id
 from onyx.error_handling.error_codes import OnyxErrorCode
 from onyx.error_handling.exceptions import OnyxError
 from onyx.file_store.file_store import get_default_file_store
+from onyx.llm.aipg.identity_assertion import GridIdentityError
 from onyx.llm.constants import LlmProviderNames
 from onyx.llm.factory import get_default_llm
 from onyx.llm.factory import get_llm_for_persona
 from onyx.llm.factory import get_llm_token_counter
+from onyx.secondary_llm_flows.chat_session_naming import chat_session_name_fallback
 from onyx.secondary_llm_flows.chat_session_naming import generate_chat_session_name
 from onyx.server.api_key_usage import check_api_key_usage
 from onyx.server.middleware.rate_limiting import get_feedback_rate_limiters
@@ -209,7 +212,9 @@ def get_user_chat_sessions(
 @router.put("/update-chat-session-temperature")
 def update_chat_session_temperature(
     update_thread_req: UpdateChatSessionTemperatureRequest,
-    user: User = Depends(require_permission(Permission.BASIC_ACCESS, allow_anonymous=True)),
+    user: User = Depends(
+        require_permission(Permission.BASIC_ACCESS, allow_anonymous=True)
+    ),
     db_session: Session = Depends(get_session),
 ) -> None:
     chat_session = get_chat_session_by_id(
@@ -249,7 +254,9 @@ def update_chat_session_temperature(
 @router.put("/update-chat-session-model")
 def update_chat_session_model(
     update_thread_req: UpdateChatSessionThreadRequest,
-    user: User = Depends(require_permission(Permission.BASIC_ACCESS, allow_anonymous=True)),
+    user: User = Depends(
+        require_permission(Permission.BASIC_ACCESS, allow_anonymous=True)
+    ),
     db_session: Session = Depends(get_session),
 ) -> None:
     chat_session = get_chat_session_by_id(
@@ -407,7 +414,9 @@ def create_new_chat_session(
 def rename_chat_session(
     rename_req: ChatRenameRequest,
     request: Request,
-    user: User = Depends(require_permission(Permission.BASIC_ACCESS, allow_anonymous=True)),
+    user: User = Depends(
+        require_permission(Permission.BASIC_ACCESS, allow_anonymous=True)
+    ),
 ) -> RenameChatSessionResponse:
     # 3000 tokens is more than enough for a pair of messages which is enough to provide the required context for generating a
     # good name for the chat session. It's also small enough to fit on even the worst context window LLMs.
@@ -427,53 +436,100 @@ def rename_chat_session(
             )
         return RenameChatSessionResponse(new_name=name)
 
-    llm = get_default_llm(
-        additional_headers=extract_headers(
-            request.headers, LITELLM_PASS_THROUGH_HEADERS
-        )
-    )
-
-    # Read-phase short session: usage check + history fetch. Closed before the
-    # LLM call so the underlying pool connection is fully released for the
-    # 2-10s generation window. (db_session.close() alone is insufficient in
-    # multi-tenant mode where the session is bound to an explicit Connection
-    # held by get_session_with_tenant's outer with-block.)
+    # Check ownership before reading history or sending it to an LLM.
     with get_session_with_current_tenant() as db_session:
-        check_llm_cost_limit_for_provider(
-            db_session=db_session,
-            tenant_id=get_current_tenant_id(),
-            llm_provider_api_key=llm.config.api_key,
-        )
+        try:
+            chat_session = get_chat_session_by_id(
+                chat_session_id=chat_session_id,
+                user_id=user_id,
+                db_session=db_session,
+            )
+        except ValueError as exc:
+            raise OnyxError(OnyxErrorCode.SESSION_NOT_FOUND) from exc
+        if chat_session.description:
+            return RenameChatSessionResponse(new_name=chat_session.description)
         full_history = create_chat_history_chain(
             chat_session_id=chat_session_id, db_session=db_session
         )
 
-    token_counter = get_llm_token_counter(llm)
-    simple_chat_history = convert_chat_history_basic(
-        chat_history=full_history,
-        token_counter=token_counter,
-        max_individual_message_tokens=max_tokens_for_naming,
-        max_total_tokens=max_tokens_for_naming,
-    )
+    if not full_history:
+        return RenameChatSessionResponse(new_name="")
 
-    with ensure_trace(
-        "chat_session_naming",
-        group_id=str(chat_session_id),
-        metadata={
-            "tenant_id": get_current_tenant_id(),
-            "chat_session_id": str(chat_session_id),
-            "user_id": str(user_id) if user_id else None,
-        },
-    ):
-        new_name = generate_chat_session_name(chat_history=simple_chat_history, llm=llm)
+    first_user_message = next(
+        (
+            message.message
+            for message in full_history
+            if message.message_type == MessageType.USER and message.message.strip()
+        ),
+        "",
+    )
+    new_name = chat_session_name_fallback(first_user_message)
+
+    try:
+        llm = get_default_llm(
+            timeout=15,
+            additional_headers=extract_headers(
+                request.headers, LITELLM_PASS_THROUGH_HEADERS
+            ),
+            user=user,
+        )
+        with get_session_with_current_tenant() as db_session:
+            check_llm_cost_limit_for_provider(
+                db_session=db_session,
+                tenant_id=get_current_tenant_id(),
+                llm_provider_api_key=llm.config.api_key,
+            )
+
+        token_counter = get_llm_token_counter(llm)
+        simple_chat_history = convert_chat_history_basic(
+            chat_history=full_history,
+            token_counter=token_counter,
+            max_individual_message_tokens=max_tokens_for_naming,
+            max_total_tokens=max_tokens_for_naming,
+        )
+
+        # No database connection is held during the bounded LLM call.
+        with ensure_trace(
+            "chat_session_naming",
+            group_id=str(chat_session_id),
+            metadata={
+                "tenant_id": get_current_tenant_id(),
+                "chat_session_id": str(chat_session_id),
+                "user_id": str(user_id) if user_id else None,
+            },
+        ):
+            new_name = (
+                generate_chat_session_name(chat_history=simple_chat_history, llm=llm)
+                or new_name
+            )
+    except (
+        OpenAIError,
+        GridIdentityError,
+        ValueError,
+        HTTPException,
+        OnyxError,
+    ) as exc:
+        logger.warning("Chat naming fallback error_type=%s", type(exc).__name__)
 
     with get_session_with_current_tenant() as db_session:
-        update_chat_session(
-            db_session=db_session,
-            user_id=user_id,
-            chat_session_id=chat_session_id,
-            description=new_name,
-        )
+        try:
+            chat_session = get_chat_session_by_id(
+                chat_session_id=chat_session_id,
+                user_id=user_id,
+                db_session=db_session,
+                for_update=True,
+            )
+        except ValueError as exc:
+            raise OnyxError(OnyxErrorCode.SESSION_NOT_FOUND) from exc
+        if chat_session.description:
+            new_name = chat_session.description
+        else:
+            update_chat_session(
+                db_session=db_session,
+                user_id=user_id,
+                chat_session_id=chat_session_id,
+                description=new_name,
+            )
 
     return RenameChatSessionResponse(new_name=new_name)
 
@@ -482,7 +538,9 @@ def rename_chat_session(
 def patch_chat_session(
     session_id: UUID,
     chat_session_update_req: ChatSessionUpdateRequest,
-    user: User = Depends(require_permission(Permission.BASIC_ACCESS, allow_anonymous=True)),
+    user: User = Depends(
+        require_permission(Permission.BASIC_ACCESS, allow_anonymous=True)
+    ),
     db_session: Session = Depends(get_session),
 ) -> None:
     user_id = user.id
@@ -497,7 +555,9 @@ def patch_chat_session(
 
 @router.delete("/delete-all-chat-sessions", tags=PUBLIC_API_TAGS)
 def delete_all_chat_sessions(
-    user: User = Depends(require_permission(Permission.BASIC_ACCESS, allow_anonymous=True)),
+    user: User = Depends(
+        require_permission(Permission.BASIC_ACCESS, allow_anonymous=True)
+    ),
     db_session: Session = Depends(get_session),
 ) -> None:
     try:
@@ -510,7 +570,9 @@ def delete_all_chat_sessions(
 def delete_chat_session_by_id(
     session_id: UUID,
     hard_delete: bool | None = None,
-    user: User = Depends(require_permission(Permission.BASIC_ACCESS, allow_anonymous=True)),
+    user: User = Depends(
+        require_permission(Permission.BASIC_ACCESS, allow_anonymous=True)
+    ),
     db_session: Session = Depends(get_session),
 ) -> None:
     user_id = user.id
@@ -702,7 +764,9 @@ def handle_send_chat_message(
 @router.put("/set-message-as-latest")
 def set_message_as_latest(
     message_identifier: ChatMessageIdentifier,
-    user: User = Depends(require_permission(Permission.BASIC_ACCESS, allow_anonymous=True)),
+    user: User = Depends(
+        require_permission(Permission.BASIC_ACCESS, allow_anonymous=True)
+    ),
     db_session: Session = Depends(get_session),
 ) -> None:
     user_id = user.id
@@ -723,7 +787,9 @@ def set_message_as_latest(
 @router.put("/set-preferred-response")
 def set_preferred_response_endpoint(
     request_body: SetPreferredResponseRequest,
-    user: User = Depends(require_permission(Permission.BASIC_ACCESS, allow_anonymous=True)),
+    user: User = Depends(
+        require_permission(Permission.BASIC_ACCESS, allow_anonymous=True)
+    ),
     db_session: Session = Depends(get_session),
 ) -> None:
     """Set the preferred assistant response for a multi-model turn."""
@@ -790,7 +856,9 @@ class MaxSelectedDocumentTokens(BaseModel):
 @router.get("/max-selected-document-tokens")
 def get_max_document_tokens(
     persona_id: int,
-    user: User = Depends(require_permission(Permission.BASIC_ACCESS, allow_anonymous=True)),
+    user: User = Depends(
+        require_permission(Permission.BASIC_ACCESS, allow_anonymous=True)
+    ),
     db_session: Session = Depends(get_session),
 ) -> MaxSelectedDocumentTokens:
     try:
@@ -861,7 +929,9 @@ class SeedChatFromSlackResponse(BaseModel):
 @router.post("/seed-chat-session-from-slack")
 def seed_chat_from_slack(
     chat_seed_request: SeedChatFromSlackRequest,
-    user: User = Depends(require_permission(Permission.BASIC_ACCESS, allow_anonymous=True)),
+    user: User = Depends(
+        require_permission(Permission.BASIC_ACCESS, allow_anonymous=True)
+    ),
     db_session: Session = Depends(get_session),
 ) -> SeedChatFromSlackResponse:
     slack_chat_session_id = chat_seed_request.chat_session_id
@@ -886,7 +956,9 @@ def seed_chat_from_slack(
 def fetch_chat_file(
     file_id: str,
     request: Request,
-    user: User = Depends(require_permission(Permission.BASIC_ACCESS, allow_anonymous=True)),
+    user: User = Depends(
+        require_permission(Permission.BASIC_ACCESS, allow_anonymous=True)
+    ),
     db_session: Session = Depends(get_session),
 ) -> Response:
     # For user files, we need to get the file id from the user file id
