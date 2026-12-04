@@ -88,6 +88,7 @@ jobs:
             redis-server --save '' --appendonly no
           for attempt in $(seq 1 30); do
             if docker exec aipg-chat-auth-redis redis-cli ping; then break; fi
+            echo "Waiting for isolated auth cache (${attempt}/30)"
             sleep 1
           done
           docker exec aipg-chat-auth-redis redis-cli ping
