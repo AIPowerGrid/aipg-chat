@@ -37,6 +37,18 @@ async def main() -> None:
         )
         results["POST recovery"] = response.status_code
         assert response.status_code == 405
+        response = await client.put(
+            "/chat/rename-chat-session",
+            json={
+                "chat_session_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "name": None,
+            },
+        )
+        results["PUT chat naming"] = response.status_code
+        assert response.status_code == 403
+        assert response.json() == {
+            "detail": "Access denied. User is not authenticated."
+        }
     print(json.dumps({"version": os.environ["ONYX_VERSION"], "checks": results}))
 
 

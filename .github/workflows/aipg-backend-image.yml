@@ -55,6 +55,9 @@ jobs:
             onyx/llm/aipg/image_recovery.py
             onyx/db/grid_image_requests.py
             onyx/db/models.py
+            onyx/db/chat.py
+            onyx/server/query_and_chat/chat_backend.py
+            onyx/secondary_llm_flows/chat_session_naming.py
             onyx/server/manage/llm/grid_status.py
             onyx/image_gen/providers/openai_img_gen.py
             onyx/chat/process_message.py
@@ -75,10 +78,25 @@ jobs:
 
       - name: Verify packaged Grid authentication without network access
         run: |
-          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+          set -euo pipefail
+          trap 'docker rm -f aipg-chat-auth-redis >/dev/null 2>&1 || true' EXIT
+          # The auth policy reads the anonymous-access flag from Redis. Share
+          # only loopback in a namespace with no external network or host ports.
+          docker run -d --name aipg-chat-auth-redis --network none \
+            --memory=128m --cpus=0.5 --user redis --cap-drop ALL --security-opt no-new-privileges \
+            redis:7.4-alpine@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99 \
+            redis-server --save '' --appendonly no
+          for attempt in $(seq 1 30); do
+            if docker exec aipg-chat-auth-redis redis-cli ping; then break; fi
+            echo "Waiting for isolated auth cache (${attempt}/30)"
+            sleep 1
+          done
+          docker exec aipg-chat-auth-redis redis-cli ping
+          docker run --rm --network container:aipg-chat-auth-redis --cap-drop ALL --security-opt no-new-privileges \
             --memory=2g --cpus=1 --user 1001:1001 \
             -e AUTH_TYPE=basic -e DISABLE_TELEMETRY=true \
             -e LICENSE_ENFORCEMENT_ENABLED=false -e LITELLM_LOCAL_MODEL_COST_MAP=true \
+            -e REDIS_HOST=127.0.0.1 \
             -e CORS_ALLOWED_ORIGIN=http://offline.test \
             -v "$PWD/backend/scripts/verify_grid_billing_auth.py:/verify_grid_billing_auth.py:ro" \
             aipg-chat-backend:ci python /verify_grid_billing_auth.py

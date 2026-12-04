@@ -58,6 +58,9 @@ jobs:
       # Unit tests run without a live backend; EE code paths that depend on
       # Redis/Vespa/etc are not available, so disable enforcement here.
       LICENSE_ENFORCEMENT_ENABLED: "false"
+      # Keep unit-test metadata pinned to the installed LiteLLM package rather
+      # than the mutable remote model catalog.
+      LITELLM_LOCAL_MODEL_COST_MAP: "true"
 
     steps:
     - uses: runs-on/action@d141ef83eb66d096ce8afc767e09115a65c63b60

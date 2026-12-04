@@ -35,6 +35,15 @@ Craft/build execution control plane.
   delegated identity. Authenticated clients may read the normalized canonical
   account ID and credit summary through `GET /api/grid/account`; Chat obtains
   both from Core and never derives an account ID locally.
+- Automatic chat naming verifies session ownership before history access and
+  passes the signed-in user to the LLM factory, never the shared system identity.
+  The optional naming request has a 64-token output cap and 15-second request
+  timeout. Provider/credit/identity failures or blank model output fall back to
+  a bounded title from the first user message without another inference call.
+  Empty chats stay unnamed and existing titles do not trigger auto-naming.
+  Recheck the title under a short write-phase row lock before saving so a
+  manual rename during inference wins. No bulk history rewrite is part of
+  this flow.
 - Grid image tools bind the authenticated Chat subject at construction and
   refresh the delegated token immediately before each image request, including
   batch items. The image endpoint and key must match Chat's configured Grid
@@ -108,7 +117,9 @@ Craft/build execution control plane.
 
 ## Verification
 
-- Unit: `pytest -xv backend/tests/unit`
+- Unit: `LITELLM_LOCAL_MODEL_COST_MAP=true pytest -xv backend/tests/unit`.
+  Unit model-capability checks use the installed, pinned catalog, not the
+  mutable upstream model-price map.
 - External dependency: follow root `.vscode/.env` command and run the focused
   subtree.
 - Image journal: set `AIPG_TEST_POSTGRES_URL` to a disposable PostgreSQL instance
@@ -122,10 +133,13 @@ Craft/build execution control plane.
   are not evidence of production Core billing or a real worker generation.
 - Integration: use managers/fixtures under `backend/tests/integration`.
 - `scripts/verify_grid_billing_auth.py` runs against the actual packaged
-  application with basic auth and unmodified dependencies. Image recovery and
-  account reads must reject unauthenticated callers; recovery has no POST
-  route. Hosted image CI runs this with networking disabled, no credentials,
-  and the ASGI lifespan skipped. It does not prove application startup,
+  application with basic auth and unmodified dependencies. Image recovery,
+  account reads and chat naming must reject unauthenticated callers; recovery
+  has no POST route. Hosted image CI runs with no external networking or
+  production credentials and the ASGI lifespan skipped. A dedicated Redis
+  fixture shares only its network-isolated loopback so the real auth policy
+  can read the anonymous-access flag. No auth dependency is overridden.
+  It does not prove application startup,
   signed-in ownership, or funded billing.
 - Migrations: run `alembic upgrade head`; include tenant migration checks when
   changing enterprise schema.
