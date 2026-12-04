@@ -23,6 +23,28 @@ Status: current operator contract for the Docker Compose deployment of
 - Keep the previous release directory and images until the new release passes
   every health check.
 
+### Frontend-only sharing metadata
+
+For a presentation-only release, replace only `web_server` using a release-local
+Compose override that pins its image and `ONYX_VERSION`. Keep API/background and
+all data/model services unchanged. Record the frontend revision and immutable
+image digest separately: `/api/version` and the signed-in footer report the
+unchanged backend version, not proof of the new frontend.
+
+Sharing metadata belongs to `web/src/app/layout.tsx`; the selected artwork is
+`web/public/og-chat-v3.png`. Do not inject a second OG/Twitter card in Nginx.
+Preserve any existing proxy configuration before removing legacy tag injection,
+validate it with `nginx -t`, and reload after frontend readiness. Keep unrelated
+proxy routes and headers intact.
+
+Verify root/login HTML anonymously with Discordbot, Twitterbot and a regular
+browser user agent. Each must contain exactly one correct OG/Twitter image;
+the PNG must return `200`, match the selected asset's hash and be 1200 x 630.
+Require all referenced JavaScript assets to return `200` as the image's default
+unprivileged user before activation, then repeat through the public origin.
+Rollback restores both the previous frontend image and any changed proxy
+configuration; no database downgrade or API restart is needed.
+
 ## Build and validate
 
 From the new release's `deployment/docker_compose` directory:
@@ -186,12 +208,16 @@ Do not declare the release healthy until all of these pass:
 1. `api_server`, `background`, and `web_server` use the new immutable image tag
    and remain running.
 2. Recent logs contain no traceback, fatal, panic, or unhandled error.
-3. `/`, `/auth/login`, `/api/auth/type`, `/api/settings`, and `/api/version`
+3. `/`, `/auth/login`, `/api/auth/type`, and `/api/version`
    return `200` through the public origin.
 4. `/api/version` and the signed-in footer show the expected release SHA.
 5. Google login remains offered and an existing signed-in session can load its
    canonical Grid account and balance.
 6. An unauthenticated request to `/api/grid/account` remains denied.
+   With anonymous users disabled, `/api/settings` also returns `403` without
+   a session. Check its `200` response only with an authorized session; do not
+   weaken authentication to satisfy an anonymous health probe. Compare the
+   baseline response before treating a denial as a release regression.
 7. Grid charging stays at its intended rollout state; application deployment
    must never silently change the Core charging flag.
 

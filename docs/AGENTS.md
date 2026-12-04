@@ -30,6 +30,9 @@ notes for the AIPG Onyx fork, especially the Craft/build system.
   protocol or deployment contract changes.
 - Archive superseded plans under an explicit legacy location rather than leaving
   two apparently current sources of truth.
+- Presentation-only releases may replace the frontend without replacing the
+  backend. Record each component's actual version and distinguish anonymous
+  health checks from endpoints that require an authenticated session.
 
 ## Verification
 
