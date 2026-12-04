@@ -30,6 +30,16 @@ connectors, administration, Craft/build experiences, and AIPG provider UX.
 
 - Keep AIPG-specific branding/provider changes isolated from generic Onyx UI.
 - Coordinate API/schema changes with `../backend/AGENTS.md`.
+- Chat's shared Open Graph/Twitter metadata lives in `src/app/layout.tsx`;
+  the approved artwork is `public/og-chat-v3.png` (1200 x 630), the white
+  typography/silver-cube design with "Open models. Powered by the Grid."
+  Keep preview metadata static and free of user/chat content. The image must
+  be publicly accessible without a session.
+- Deployment gate for this artwork: the live HTML observed on 2026-12-04
+  still contained tags pointing to `https://aipowergrid.io/og-chat.jpg` and
+  "Private AI on open models", absent from this source tree. Locate and remove
+  the external tag injection when deploying the app metadata; verify anonymous
+  crawler HTML has only one OG/Twitter image and the new asset returns 200.
 
 ## Verification
 

@@ -50,8 +50,35 @@ const dmMono = DM_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "AI Power Grid",
-  description: "Question answering for your documents",
+  metadataBase: new URL("https://aipg.chat"),
+  title: "AIPG Chat",
+  description: "Open models. Powered by the Grid.",
+  openGraph: {
+    type: "website",
+    siteName: "AIPG Chat",
+    title: "AIPG Chat",
+    description: "Open models. Powered by the Grid.",
+    images: [
+      {
+        url: "https://aipg.chat/og-chat-v3.png",
+        width: 1200,
+        height: 630,
+        type: "image/png",
+        alt: "AIPG Chat. Open models. Powered by the Grid.",
+      },
+    ],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "AIPG Chat",
+    description: "Open models. Powered by the Grid.",
+    images: [
+      {
+        url: "https://aipg.chat/og-chat-v3.png",
+        alt: "AIPG Chat. Open models. Powered by the Grid.",
+      },
+    ],
+  },
 };
 
 // force-dynamic prevents Next.js from statically prerendering pages at build
