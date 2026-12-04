@@ -11,7 +11,6 @@ from fastapi import Query
 from fastapi import Request
 from fastapi import Response
 from fastapi.responses import StreamingResponse
-from openai import OpenAIError
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -464,6 +463,8 @@ def rename_chat_session(
         "",
     )
     new_name = chat_session_name_fallback(first_user_message)
+
+    from openai import OpenAIError
 
     try:
         llm = get_default_llm(

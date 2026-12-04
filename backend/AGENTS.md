@@ -117,7 +117,9 @@ Craft/build execution control plane.
 
 ## Verification
 
-- Unit: `pytest -xv backend/tests/unit`
+- Unit: `LITELLM_LOCAL_MODEL_COST_MAP=true pytest -xv backend/tests/unit`.
+  Unit model-capability checks use the installed, pinned catalog, not the
+  mutable upstream model-price map.
 - External dependency: follow root `.vscode/.env` command and run the focused
   subtree.
 - Image journal: set `AIPG_TEST_POSTGRES_URL` to a disposable PostgreSQL instance
@@ -131,10 +133,13 @@ Craft/build execution control plane.
   are not evidence of production Core billing or a real worker generation.
 - Integration: use managers/fixtures under `backend/tests/integration`.
 - `scripts/verify_grid_billing_auth.py` runs against the actual packaged
-  application with basic auth and unmodified dependencies. Image recovery and
-  account reads must reject unauthenticated callers; recovery has no POST
-  route. Hosted image CI runs this with networking disabled, no credentials,
-  and the ASGI lifespan skipped. It does not prove application startup,
+  application with basic auth and unmodified dependencies. Image recovery,
+  account reads and chat naming must reject unauthenticated callers; recovery
+  has no POST route. Hosted image CI runs with no external networking or
+  production credentials and the ASGI lifespan skipped. A dedicated Redis
+  fixture shares only its network-isolated loopback so the real auth policy
+  can read the anonymous-access flag. No auth dependency is overridden.
+  It does not prove application startup,
   signed-in ownership, or funded billing.
 - Migrations: run `alembic upgrade head`; include tenant migration checks when
   changing enterprise schema.
